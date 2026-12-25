@@ -1,3 +1,4 @@
+
 workflows:
   ios-simulator-validation:
     name: Youjin Mahjong AI - Simulator Build and Tests
@@ -8,105 +9,193 @@ workflows:
       vars:
         APP_BUNDLE_ID: com.example.youjinmahjongai
         APP_GROUP_ID: group.com.example.youjinmahjongai
+        XCODE_PROJECT: YoujinMahjongAI.xcodeproj
+        XCODE_SCHEME: YoujinMahjongAI
+
     scripts:
       - name: Install XcodeGen
         script: |
+          set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
-      - name: Expand source archive (phone-friendly upload option)
-        script: |
-          SOURCE_ARCHIVE="$CM_BUILD_DIR/YoujinMahjongAI_ProjectSource.zip"
-          if [ -f "$SOURCE_ARCHIVE" ]; then
-            echo "Expanding uploaded project source archive..."
-            unzip -oq "$SOURCE_ARCHIVE" -d "$CM_BUILD_DIR"
-          else
-            echo "No source archive found; using repository files directly."
-          fi
-      - name: Apply app identifiers
-        script: python3 scripts/configure_ids.py "$APP_BUNDLE_ID" "$APP_GROUP_ID"
-      - name: Validate repository layout and identifiers
+
+      - name: Expand optional source archive
         script: |
           set -euo pipefail
+          SOURCE_ARCHIVE="$CM_BUILD_DIR/YoujinMahjongAI_ProjectSource.zip"
+          if [ -f "$SOURCE_ARCHIVE" ]; then
+            unzip -oq "$SOURCE_ARCHIVE" -d "$CM_BUILD_DIR"
+          fi
+
+      - name: Apply app identifiers
+        script: |
+          set -euo pipefail
+          test -f scripts/configure_ids.py
+          python3 scripts/configure_ids.py "$APP_BUNDLE_ID" "$APP_GROUP_ID"
+
+      - name: Validate repository layout and YAML
+        script: |
+          set -euo pipefail
+          test -f project.yml
+          test -f scripts/validate_project.py
           python3 scripts/validate_project.py
           ruby -e "require 'yaml'; YAML.load_file('project.yml'); YAML.load_file('codemagic.yaml'); puts 'YAML syntax OK'"
-      - name: Generate Xcode project and shared schemes
+
+      - name: Generate Xcode project
         script: |
           set -euo pipefail
           xcodegen generate --spec project.yml
-          test -d YoujinMahjongAI.xcodeproj
-      - name: Build and run unit tests on an available iPhone simulator
+          test -d "$XCODE_PROJECT"
+
+      - name: Build and test iPhone simulator
         script: |
           set -euo pipefail
-          PROJECT="$CM_BUILD_DIR/YoujinMahjongAI.xcodeproj"
           DEVICE_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')"
+
           if [ -n "$DEVICE_ID" ]; then
             xcodebuild test \
-              -project "$PROJECT" \
-              -scheme YoujinMahjongAI \
+              -project "$CM_BUILD_DIR/$XCODE_PROJECT" \
+              -scheme "$XCODE_SCHEME" \
               -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+              -derivedDataPath "$CM_BUILD_DIR/build/SimulatorDerivedData" \
               CODE_SIGNING_ALLOWED=NO
           else
-            echo "No iPhone simulator found; performing a generic simulator build."
             xcodebuild build \
-              -project "$PROJECT" \
-              -scheme YoujinMahjongAI \
+              -project "$CM_BUILD_DIR/$XCODE_PROJECT" \
+              -scheme "$XCODE_SCHEME" \
               -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "$CM_BUILD_DIR/build/SimulatorDerivedData" \
               CODE_SIGNING_ALLOWED=NO
           fi
+
     artifacts:
-      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.app
+      - build/SimulatorDerivedData/Build/Products/**/*.app
       - /tmp/xcodebuild_logs/*.log
 
-  ios-development-ipa:
-    name: Youjin Mahjong AI - Signed iPhone IPA
+  ios-device-unsigned-ipa:
+    name: Youjin Mahjong AI - Free Signing IPA
     max_build_duration: 120
     instance_type: mac_mini_m2
+
     environment:
       xcode: latest
-      ios_signing:
-        distribution_type: development
-        bundle_identifier: com.example.youjinmahjongai
       vars:
         APP_BUNDLE_ID: com.example.youjinmahjongai
         APP_GROUP_ID: group.com.example.youjinmahjongai
         XCODE_PROJECT: YoujinMahjongAI.xcodeproj
         XCODE_SCHEME: YoujinMahjongAI
+        DERIVED_DATA: build/iPhoneDerivedData
+        OUTPUT_DIR: build/unsigned-ipa
+
     scripts:
       - name: Install XcodeGen
         script: |
+          set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
-      - name: Expand source archive (phone-friendly upload option)
-        script: |
-          SOURCE_ARCHIVE="$CM_BUILD_DIR/YoujinMahjongAI_ProjectSource.zip"
-          if [ -f "$SOURCE_ARCHIVE" ]; then
-            echo "Expanding uploaded project source archive..."
-            unzip -oq "$SOURCE_ARCHIVE" -d "$CM_BUILD_DIR"
-          else
-            echo "No source archive found; using repository files directly."
-          fi
-      - name: Apply app identifiers
-        script: python3 scripts/configure_ids.py "$APP_BUNDLE_ID" "$APP_GROUP_ID"
-      - name: Validate repository layout and identifiers
+
+      - name: Expand optional source archive
         script: |
           set -euo pipefail
+          SOURCE_ARCHIVE="$CM_BUILD_DIR/YoujinMahjongAI_ProjectSource.zip"
+          if [ -f "$SOURCE_ARCHIVE" ]; then
+            unzip -oq "$SOURCE_ARCHIVE" -d "$CM_BUILD_DIR"
+          fi
+
+      - name: Apply app identifiers
+        script: |
+          set -euo pipefail
+          test -f scripts/configure_ids.py
+          python3 scripts/configure_ids.py "$APP_BUNDLE_ID" "$APP_GROUP_ID"
+
+      - name: Validate project before free-signing changes
+        script: |
+          set -euo pipefail
+          test -f project.yml
+          test -f scripts/validate_project.py
           python3 scripts/validate_project.py
           ruby -e "require 'yaml'; YAML.load_file('project.yml'); YAML.load_file('codemagic.yaml'); puts 'YAML syntax OK'"
-      - name: Generate Xcode project and shared schemes
+
+      - name: Remove App Group entitlements
+        script: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import plistlib
+
+          changed = 0
+          for path in Path(".").rglob("*.entitlements"):
+              if any(part in {"build", ".git", "Pods", "Carthage"} for part in path.parts):
+                  continue
+
+              try:
+                  data = plistlib.loads(path.read_bytes())
+              except Exception as exc:
+                  print(f"WARNING: Cannot parse {path}: {exc}")
+                  continue
+
+              if isinstance(data, dict) and "com.apple.security.application-groups" in data:
+                  data.pop("com.apple.security.application-groups")
+                  path.write_bytes(
+                      plistlib.dumps(data, fmt=plistlib.FMT_XML, sort_keys=False)
+                  )
+                  print(f"Removed App Group entitlement: {path}")
+                  changed += 1
+
+          print(f"Changed entitlement files: {changed}")
+          PY
+
+      - name: Generate Xcode project
         script: |
           set -euo pipefail
           xcodegen generate --spec project.yml
-          test -d YoujinMahjongAI.xcodeproj
-      - name: Apply Apple signing profiles
-        script: xcode-project use-profiles --project "$CM_BUILD_DIR/$XCODE_PROJECT"
-      - name: Build signed IPA
+          test -d "$XCODE_PROJECT"
+
+      - name: Build physical iPhone app without signing
         script: |
-          xcode-project build-ipa \
-            --project "$CM_BUILD_DIR/$XCODE_PROJECT" \
-            --scheme "$XCODE_SCHEME"
+          set -euo pipefail
+          rm -rf "$DERIVED_DATA" "$OUTPUT_DIR"
+
+          xcodebuild build \
+            -project "$CM_BUILD_DIR/$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/$DERIVED_DATA" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned iPhone IPA
+        script: |
+          set -euo pipefail
+
+          PRODUCTS="$CM_BUILD_DIR/$DERIVED_DATA/Build/Products/Debug-iphoneos"
+          APP_PATH="$(find "$PRODUCTS" -maxdepth 1 -type d -name '*.app' -print -quit)"
+
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: iPhone app was not generated."
+            find "$CM_BUILD_DIR/$DERIVED_DATA/Build/Products" -maxdepth 3 -print || true
+            exit 1
+          fi
+
+          mkdir -p "$CM_BUILD_DIR/$OUTPUT_DIR/Payload"
+          cp -R "$APP_PATH" "$CM_BUILD_DIR/$OUTPUT_DIR/Payload/"
+
+          cd "$CM_BUILD_DIR/$OUTPUT_DIR"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent \
+            Payload YoujinMahjongAI-unsigned-iphone.ipa
+
+          echo "IPA created:"
+          ls -lh YoujinMahjongAI-unsigned-iphone.ipa
+
+          echo "Embedded extensions:"
+          find Payload -path '*/PlugIns/*.appex' -print || true
+
     artifacts:
-      - build/ios/ipa/*.ipa
+      - build/unsigned-ipa/*.ipa
+      - build/iPhoneDerivedData/Build/Products/Debug-iphoneos/*.app
       - /tmp/xcodebuild_logs/*.log
-      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
