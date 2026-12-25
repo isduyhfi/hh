@@ -84,9 +84,11 @@ schemes:
     build:
       targets:
         YoujinMahjongAI: all
+        YoujinBroadcastExtension: all
+        YoujinMahjongAITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
-      - YoujinMahjongAITests
+        - YoujinMahjongAITests
